@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NTSC 複合訊號模擬 · NTSC Composite Sim</title>
+<style>
+:root{--bg:#111318;--card:#1b1f27;--ink:#eceff4;--mut:#9aa7b8;--acc:#ffcf5c;--grn:#57d9a3;--line:#2d3542}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 6px;max-width:980px;margin:auto}h1{margin:0;font-size:1.5rem}h1 span{color:var(--acc)}
+.sub{color:var(--mut);margin:.35em 0 0}main{max-width:980px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}h2{margin:0 0 10px;font-size:1.05rem}
+label{display:block;font-size:.88rem;color:var(--mut);margin:10px 0 4px}
+select,input{width:100%;background:#0b0e13;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px;font:inherit}
+canvas{width:100%;height:auto;background:#000;border:1px solid var(--line);border-radius:10px;display:block;image-rendering:pixelated}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:10px}
+.stat div{background:#0b0e13;border:1px solid var(--line);border-radius:10px;padding:9px}.stat b{display:block;color:var(--grn)}
+.mono{font-family:ui-monospace,monospace;font-size:.8rem;word-break:break-all;white-space:pre-wrap}
+footer{max-width:980px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.82rem}
+@media(min-width:760px){.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}.row{grid-template-columns:repeat(3,1fr)}}
+</style>
+</head>
+<body>
+<header>
+<h1>NTSC 複合訊號模擬 <span>NTSC Composite Sim</span></h1>
+<p class="sub">訊號層級模擬：RGB → YIQ，色度 I/Q 以 3.579545 MHz 副載波正交調變疊加到亮度 Y 上成為複合訊號；解碼端以 1H 梳狀濾波器（comb filter）分離 Y/C。觀察色彩滲漏（color bleeding）、偽色（artifact color）與點爬行。</p>
+</header>
+<main>
+<section class="card">
+<h2>控制</h2>
+<div class="row">
+<div><label for="pattern">測試圖樣</label>
+<select id="pattern">
+<option value="bars">SMPTE 彩條</option>
+<option value="fine">黑白細條紋（偽色演示）</option>
+<option value="checker">棋盤格</option>
+<option value="scene">色塊場景</option>
+</select></div>
+<div><label for="mode">Y/C 分離方式</label>
+<select id="mode">
+<option value="comb" selected>梳狀濾波器（1H comb）</option>
+<option value="notch">陷波／低通（notch）</option>
+<option value="none">無分離（Y = 複合訊號）</option>
+</select></div>
+<div><label for="chromaBw">色度頻寬（低通半徑）<span id="chromaBwVal">3</span></label>
+<input id="chromaBw" type="range" min="0" max="12" value="3"></div>
+<div><label for="sat">飽和度 <span id="satVal">1.00</span></label>
+<input id="sat" type="range" min="0" max="200" value="100"></div>
+<div><label for="phase">副載波相位誤差（色相）<span id="phaseVal">0°</span></label>
+<input id="phase" type="range" min="-90" max="90" value="0"></div>
+<div><label for="line">波形掃描線 <span id="lineVal">60</span></label>
+<input id="line" type="range" min="0" max="119" value="60"></div>
+</div>
+<div class="stat">
+<div>副載波 f<sub>sc</sub><b>3.579545 MHz</b></div>
+<div>取樣<b>4 f<sub>sc</sub> = 14.318 MHz</b></div>
+<div>解碼平均誤差<b id="stErr">—</b></div>
+<div>平均色度幅度<b id="stChroma">—</b></div>
+</div>
+</section>
+
+<div class="cols">
+<section class="card"><h2>原始 RGB</h2><canvas id="src" width="160" height="120"></canvas></section>
+<section class="card"><h2>複合訊號解碼後</h2><canvas id="dst" width="160" height="120"></canvas>
+<p class="sub" id="note"></p></section>
+</div>
+
+<section class="card"><h2>複合波形（所選掃描線）</h2>
+<canvas id="wave" width="720" height="200"></canvas>
+<p class="sub">黃線：複合訊號 Y + I·cos(ωt) + Q·sin(ωt)；綠線：分離出的亮度 Y。相鄰掃描線副載波相位反轉 180°（每行 227.5 個副載波週期），梳狀濾波器正是利用這一點相加消色、相減取色。</p>
+</section>
+
+<section class="card"><h2>YIQ 轉換檢視</h2>
+<div class="mono" id="yiqOut">—</div>
+</section>
+</main>
+<footer>免責聲明：本頁為非營利教育用途之訊號層級模擬。取樣率取 4f<sub>sc</sub>、每像素一樣本，省略同步脈衝、色同步（burst）鎖相、伽瑪與 RF 調變等環節；梳狀濾波為 1H 簡化模型，結果為教學近似。</footer>
+<script>
+'use strict';
+var FSC=3579545, SAMPLE_RATE=4*FSC, W=160, H=120;
+function clamp01(v){return v<0?0:v>1?1:v;}
+/* NTSC YIQ (FCC) matrices */
+function rgbToYiq(r,g,b){
+  return {y:0.299*r+0.587*g+0.114*b,
+          i:0.596*r-0.274*g-0.322*b,
+          q:0.211*r-0.523*g+0.312*b};
+}
+function yiqToRgb(y,i,q){
+  return {r:y+0.956*i+0.619*q,
+          g:y-0.272*i-0.647*q,
+          b:y-1.106*i+1.703*q};
+}
+function lowpassRows(src,w,h,radius){
+  radius=Math.max(0,Math.round(radius));
+  if(radius===0)return Float32Array.from(src);
+  var out=new Float32Array(src.length),win=2*radius+1;
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var sum=0;
+    for(var k=-radius;k<=radius;k++){
+      var xx=Math.min(w-1,Math.max(0,x+k));sum+=src[y*w+xx];}
+    out[y*w+x]=sum/win;
+  }
+  return out;
+}
+function phaseAt(x,y,phaseErrRad){
+  /* 4fsc sampling: +90 deg per sample; line-to-line 180 deg flip (227.5 cycles/line) */
+  return Math.PI/2*x + Math.PI*(y%2) + (phaseErrRad||0);
+}
+/* rgb: Float array w*h*3 in 0..1 -> composite signal Float32Array w*h */
+function encodeComposite(rgb,w,h,opts){
+  opts=opts||{};
+  var Y=new Float32Array(w*h),I=new Float32Array(w*h),Q=new Float32Array(w*h);
+  for(var p=0;p<w*h;p++){
+    var c=rgbToYiq(rgb[p*3],rgb[p*3+1],rgb[p*3+2]);
+    Y[p]=c.y;I[p]=c.i;Q[p]=c.q;
+  }
+  var chromaRadius=(opts.chromaRadius==null?3:opts.chromaRadius);
+  var Il=lowpassRows(I,w,h,chromaRadius),Ql=lowpassRows(Q,w,h,chromaRadius);
+  var Yl=(opts.lumaRadius?lowpassRows(Y,w,h,opts.lumaRadius):Y);
+  var sat=(opts.saturation==null?1:opts.saturation);
+  var sig=new Float32Array(w*h);
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var idx=y*w+x,th=phaseAt(x,y,opts.phaseErrRad||0);
+    sig[idx]=Yl[idx]+sat*(Il[idx]*Math.cos(th)+Ql[idx]*Math.sin(th));
+  }
+  return {signal:sig,y:Yl,i:Il,q:Ql};
+}
+function separateYC(signal,w,h,mode){
+  var Y=new Float32Array(w*h),C=new Float32Array(w*h),x,y,idx;
+  if(mode==='comb'){
+    for(y=0;y<h;y++)for(x=0;x<w;x++){idx=y*w+x;
+      if(y===0){Y[idx]=signal[idx];C[idx]=0;}
+      else{Y[idx]=(signal[idx]+signal[idx-w])/2;
+           C[idx]=(signal[idx]-signal[idx-w])/2;}}
+  }else if(mode==='notch'){
+    Y=lowpassRows(signal,w,h,2); /* 4-sample period chroma averages out */
+    for(idx=0;idx<w*h;idx++)C[idx]=signal[idx]-Y[idx];
+  }else{ /* none */
+    for(idx=0;idx<w*h;idx++){Y[idx]=signal[idx];C[idx]=signal[idx];}
+  }
+  return {y:Y,c:C};
+}
+function decodeComposite(signal,w,h,opts){
+  opts=opts||{};
+  var mode=opts.mode||'comb';
+  var sep=separateYC(signal,w,h,mode);
+  var Iraw=new Float32Array(w*h),Qraw=new Float32Array(w*h);
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var idx=y*w+x,th=phaseAt(x,y,0);
+    Iraw[idx]=2*sep.c[idx]*Math.cos(th);
+    Qraw[idx]=2*sep.c[idx]*Math.sin(th);
+  }
+  var demodRadius=(opts.demodRadius==null?3:opts.demodRadius);
+  var I=lowpassRows(Iraw,w,h,demodRadius),Q=lowpassRows(Qraw,w,h,demodRadius);
+  var sat=(opts.saturation==null?1:opts.saturation);
+  var rgb=new Float32Array(w*h*3),chromaSum=0;
+  for(var p=0;p<w*h;p++){
+    var ii=I[p]*sat,qq=Q[p]*sat;
+    chromaSum+=Math.sqrt(ii*ii+qq*qq);
+    var c=yiqToRgb(sep.y[p],ii,qq);
+    rgb[p*3]=clamp01(c.r);rgb[p*3+1]=clamp01(c.g);rgb[p*3+2]=clamp01(c.b);
+  }
+  return {rgb:rgb,y:sep.y,c:sep.c,i:I,q:Q,meanChroma:chromaSum/(w*h)};
+}
+function meanError(a,b){
+  var s=0,n=Math.min(a.length,b.length);
+  for(var i=0;i<n;i++)s+=Math.abs(a[i]-b[i]);
+  return s/n;
+}
+function makePattern(name,w,h){
+  w=w||W;h=h||H;
+  var rgb=new Float32Array(w*h*3);
+  var bars=[[0.75,0.75,0.75],[0.75,0.75,0],[0,0.75,0.75],[0,0.75,0],
+            [0.75,0,0.75],[0.75,0,0],[0,0,0.75]];
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var p=(y*w+x)*3,r=0,g=0,b=0;
+    if(name==='bars'){
+      var bar=bars[Math.min(6,Math.floor(x/w*7))];
+      if(y>h*0.78){var v=(x/w<0.5)?0.08:0.85;r=g=b=v;}
+      else{r=bar[0];g=bar[1];b=bar[2];}
+    }else if(name==='fine'){
+      /* period-4 B/W stripes: luma energy sits exactly at fsc -> artifact color */
+      var v2=(x%4<2)?0.92:0.08;r=g=b=v2;
+      if(y>h*0.8){r=g=b=0.5;}
+    }else if(name==='checker'){
+      var v3=(((x>>3)+(y>>3))%2)?0.9:0.1;r=g=b=v3;
+      if(y>h*0.8){var bar2=bars[Math.min(6,Math.floor(x/w*7))];r=bar2[0];g=bar2[1];b=bar2[2];}
+    }else{ /* scene */
+      var dx=(x-w*0.68)/(w*0.2),dy=(y-h*0.38)/(h*0.28);
+      if(dx*dx+dy*dy<1){r=0.9;g=0.25;b=0.15;}
+      else if(y>h*0.66){r=0.15;g=0.55;b=0.25;}
+      else{var t=x/w;r=0.2+0.5*t;g=0.45;b=0.9-0.5*t;}
+      if(Math.abs(x-w*0.25)<3&&y>h*0.2&&y<h*0.66){r=0.95;g=0.85;b=0.2;}
+    }
+    rgb[p]=r;rgb[p+1]=g;rgb[p+2]=b;
+  }
+  return rgb;
+}
+/* width (samples) over which decoded chroma crosses 10%..90% at a red->blue edge */
+function measureBleed(chromaRadius){
+  var w=160,h=8,rgb=new Float32Array(w*h*3);
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){var p=(y*w+x)*3;
+    if(x<w/2){rgb[p]=0.85;rgb[p+1]=0.1;rgb[p+2]=0.1;}
+    else{rgb[p]=0.1;rgb[p+1]=0.1;rgb[p+2]=0.85;}}
+  var enc=encodeComposite(rgb,w,h,{chromaRadius:chromaRadius});
+  var dec=decodeComposite(enc.signal,w,h,{mode:'comb'});
+  var row=4,vals=[];
+  for(var x2=0;x2<w;x2++){var idx=row*w+x2;vals.push(dec.i[idx]);}
+  var left=vals[10],right=vals[w-10],lo=left+(right-left)*0.1,hi=left+(right-left)*0.9;
+  var xLo=-1,xHi=-1;
+  for(var x3=0;x3<w;x3++){
+    if(xLo<0&&((left<right&&vals[x3]>=lo)||(left>right&&vals[x3]<=lo)))xLo=x3;
+    if((left<right&&vals[x3]>=hi)||(left>right&&vals[x3]<=hi)){xHi=x3;break;}
+  }
+  return (xLo>=0&&xHi>=0)?(xHi-xLo):w;
+}
+window.__app={FSC:FSC,SAMPLE_RATE:SAMPLE_RATE,W:W,H:H,rgbToYiq:rgbToYiq,yiqToRgb:yiqToRgb,
+  lowpassRows:lowpassRows,phaseAt:phaseAt,encodeComposite:encodeComposite,
+  separateYC:separateYC,decodeComposite:decodeComposite,meanError:meanError,
+  makePattern:makePattern,measureBleed:measureBleed,clamp01:clamp01};
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+function paint(cv,rgb){
+  if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx||!ctx.createImageData)return;
+  var img=ctx.createImageData(W,H);
+  for(var p=0;p<W*H;p++){
+    img.data[p*4]=Math.round(clamp01(rgb[p*3])*255);
+    img.data[p*4+1]=Math.round(clamp01(rgb[p*3+1])*255);
+    img.data[p*4+2]=Math.round(clamp01(rgb[p*3+2])*255);
+    img.data[p*4+3]=255;
+  }
+  ctx.putImageData(img,0,0);
+}
+function drawWave(signal,yArr,line){
+  var cv=$('wave');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var cw=cv.width,ch=cv.height;ctx.clearRect(0,0,cw,ch);
+  function plot(arr,color){ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    for(var x=0;x<W;x++){var px=x/(W-1)*cw,py=ch*0.82-arr[line*W+x]*ch*0.62;
+      if(x===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}ctx.stroke();}
+  ctx.strokeStyle='#2d3542';ctx.lineWidth=1;ctx.beginPath();
+  ctx.moveTo(0,ch*0.82);ctx.lineTo(cw,ch*0.82);ctx.stroke();
+  plot(yArr,'#57d9a3');plot(signal,'#ffcf5c');
+}
+function render(){
+  var pattern=$('pattern').value,mode=$('mode').value;
+  var chromaRadius=+$('chromaBw').value,sat=+$('sat').value/100;
+  var phaseDeg=+$('phase').value,line=+$('line').value;
+  $('chromaBwVal').textContent=chromaRadius;
+  $('satVal').textContent=sat.toFixed(2);
+  $('phaseVal').textContent=phaseDeg+'°';
+  $('lineVal').textContent=line;
+  var rgb=makePattern(pattern,W,H);
+  var enc=encodeComposite(rgb,W,H,{chromaRadius:chromaRadius,
+    phaseErrRad:phaseDeg*Math.PI/180});
+  var dec=decodeComposite(enc.signal,W,H,{mode:mode,saturation:sat});
+  paint($('src'),rgb);paint($('dst'),dec.rgb);
+  drawWave(enc.signal,dec.y,line);
+  $('stErr').textContent=meanError(rgb,dec.rgb).toFixed(4);
+  $('stChroma').textContent=dec.meanChroma.toFixed(4);
+  $('note').textContent=
+    pattern==='fine'?'黑白細條紋的亮度能量落在副載波頻率附近，被誤判為色度——這就是偽色（artifact color），Apple II 甚至利用它產生顏色。':
+    mode==='none'?'未分離時色度直接疊在亮度上，彩色邊緣出現點爬行（dot crawl）。':
+    mode==='notch'?'陷波／低通分離會犧牲亮度高頻細節，細紋變糊。':
+    '梳狀濾波利用相鄰行相位反轉分離 Y/C；水平邊緣處會出現懸點（hanging dots）。';
+  var samples=[['紅',[1,0,0]],['綠',[0,1,0]],['藍',[0,0,1]],['白',[1,1,1]],['灰',[0.5,0.5,0.5]]];
+  $('yiqOut').textContent=samples.map(function(s){
+    var c=rgbToYiq(s[1][0],s[1][1],s[1][2]),back=yiqToRgb(c.y,c.i,c.q);
+    return s[0]+' RGB('+s[1].join(',')+') → Y='+c.y.toFixed(3)+' I='+c.i.toFixed(3)+
+      ' Q='+c.q.toFixed(3)+' → RGB('+back.r.toFixed(3)+','+back.g.toFixed(3)+','+back.b.toFixed(3)+')';
+  }).join('\n');
+}
+['pattern','mode','chromaBw','sat','phase','line'].forEach(function(id){
+  $(id).addEventListener('input',render);$(id).addEventListener('change',render);});
+render();
+</script>
+</body>
+</html>
